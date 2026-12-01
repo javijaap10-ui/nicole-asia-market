@@ -348,6 +348,7 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;opa
 
     <label>Fotografía</label><input id="pimage" type="file" accept="image/*" onchange="loadImage(event)">
     <div class="preview" id="preview">📷 Selecciona una fotografía</div>
+<button type="button" class="btn outline" onclick="tempImage='';$('pimage').value='';$('preview').textContent='Sin fotografía'">Quitar fotografía</button>
     <div class="form-actions"><button class="btn red" id="saveProductBtn" type="submit">Guardar producto</button><button class="btn outline" type="button" onclick="resetForm()">Limpiar</button></div>
    </form>
    <div>
@@ -395,6 +396,7 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;opa
       <input id="backupFile" type="file" accept=".json,application/json" style="display:none" onchange="importBackup(event)">
     </label>
    </div>
+   <label class="btn outline">Recuperar solo fotografías <input type="file" accept=".json,application/json" onchange="restorePhotos(event)" style="display:none"></label>
    <small id="backupStatus" style="display:block;margin-top:8px;color:var(--muted)"></small>
   </div>
 
@@ -509,8 +511,8 @@ async function apiPost(payload){
  return data.data;
 }
 function cloudProductPayload(p){
- // Las imágenes Data URL siguen en localStorage: una celda de Sheets no es almacenamiento de imágenes.
- const image=(typeof p.image==="string"&&!p.image.startsWith("data:"))?p.image:"";
+ // Las fotografías se guardan en el servidor.
+ const image=typeof p.image==="string"?p.image:"";
  return {
    id:p.id,name:p.name,category:p.category,desc:p.desc||"",price:Number(p.price)||0,
    cost:Number(p.cost)||0,stock:productStock(p),badge:p.badge||"",image,
@@ -524,7 +526,7 @@ function normalizeCloudProduct(p){
  const local=products.find(x=>String(x.id)===rawId)||products.find(x=>x.name===p.name);
  return {
    ...p,id,
-   image:p.image||local?.image||"",
+   image:p.image||"",
    cost:Number(p.cost)||0,price:Number(p.price)||0,stock:Number(p.stock)||0,
    variants:Array.isArray(p.variants)?p.variants.map(v=>({...v,stock:Number(v.stock)||0,cost:Number(v.cost)||0})):[]
  };
@@ -537,9 +539,9 @@ async function refreshCloudData(showMessage=false){
  try{
    const pRes=await apiGet("getProducts");const oRes=adminToken?await apiGet("getOrders"):{orders:null};
    cloudOnline=true;
-   if(Array.isArray(pRes.products)&&pRes.products.length){
+   if(Array.isArray(pRes.products)){
      products=pRes.products.map(normalizeCloudProduct);
-     localStorage.setItem("nam_products",JSON.stringify(products));
+     try{localStorage.setItem("nam_products",JSON.stringify(products));}catch(e){console.warn("Caché local llena",e);}
    }
    if(Array.isArray(oRes.orders)){
      orders=oRes.orders.map(normalizeCloudOrder);
@@ -595,7 +597,7 @@ async function resetTestData(){
  }finally{btn.disabled=false;btn.innerHTML=old;btn.style.opacity="1";btn.style.cursor="";}
 }
 
-function persist(){localStorage.setItem("nam_products",JSON.stringify(products));localStorage.setItem("nam_cart",JSON.stringify(cart));localStorage.setItem("nam_orders",JSON.stringify(orders))}
+function persist(){try{localStorage.setItem("nam_products",JSON.stringify(products));}catch(e){console.warn("Caché local llena",e);}localStorage.setItem("nam_cart",JSON.stringify(cart));localStorage.setItem("nam_orders",JSON.stringify(orders))}
 function cats(){return ["Todos",...new Set(products.map(p=>p.category))]}
 function renderChips(){$("chips").innerHTML=cats().map(c=>`<button class="chip ${c===selected?"active":""}" onclick="setCat('${c.replace(/'/g,"\\'")}')">${c}</button>`).join("")}
 function setCat(c){selected=c;renderChips();renderProducts()}
@@ -899,6 +901,21 @@ function exportBackup(){
    $("backupStatus").textContent="⚠️ No se pudo exportar el respaldo.";
  }
 }
+async function restorePhotos(event){
+ const file=event.target.files?.[0]; if(!file)return;
+ const status=$("backupStatus");
+ try{
+  if(!adminToken)throw new Error("Inicia sesión como administrador");
+  const data=JSON.parse(await file.text());
+  if(!Array.isArray(data.products))throw new Error("Respaldo inválido");
+  const list=data.products.filter(p=>typeof p.image==="string"&&p.image.startsWith("data:image/"));
+  if(!confirm(`Recuperar ${list.length} fotografías sin modificar precios, stock ni pedidos?`))return;
+  let done=0;const errors=[];
+  for(const p of list){try{await apiPost({action:"restoreProductImage",productId:p.id,image:p.image});done++;}catch(e){errors.push(p.name+": "+e.message);}status.textContent=`Recuperadas ${done}/${list.length}`;}
+  await refreshCloudData(false);
+  status.textContent=`Recuperadas ${done}/${list.length}. `+errors.join("; ");
+ }catch(e){status.textContent=e.message;}finally{event.target.value="";}
+}
 function importBackup(event){
  const file=event.target.files&&event.target.files[0];
  if(!file)return;
@@ -913,7 +930,7 @@ function importBackup(event){
      }
      products=data.products;
      orders=Array.isArray(data.orders)?data.orders:orders;
-     localStorage.setItem("nam_products",JSON.stringify(products));
+     try{localStorage.setItem("nam_products",JSON.stringify(products));}catch(e){console.warn("Caché local llena",e);}
      localStorage.setItem("nam_orders",JSON.stringify(orders));
      if(data.whatsapp)localStorage.setItem("nam_business_whatsapp",String(data.whatsapp).replace(/\D/g,""));
      cart={};
@@ -1156,7 +1173,7 @@ async function saveProduct(e){
      badge:$("pbadge").value.trim(),
      desc:$("pdesc").value.trim(),
      emoji:old?.emoji||"🛍️",
-     image:tempImage||old?.image||"",
+     image:tempImage||"",
      variants
    };
 
